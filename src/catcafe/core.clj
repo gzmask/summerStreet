@@ -16,7 +16,7 @@
     TextureRegion)))
 
 (def ^:const player-speed 200)
-(def ^:const animation-frame-duration 0.1)
+(def ^:const animation-frame-duration 0.2)
 (def ^:const floor-y-min 0) ;; Bottom of the screen
 (def ^:const floor-y-max 180) ;; Approximate floor level based on the image
 (def ^:const floor-x-min 0) ;; Left edge of the screen
@@ -33,6 +33,7 @@
 ;; Entity management
 (def next-entity-id (atom 0))
 (def entities (atom #{}))
+(def game-state (atom nil))
 
 (defn create-entity! []
   (let [id (swap! next-entity-id inc)]
@@ -131,6 +132,11 @@
     npc-id))
 
 ;; ECS Systems
+(defn is-moving?
+  "Returns true if the entity is moving based on its velocity component."
+  [velocity-comp]
+  (or (not= 0 (:dx velocity-comp)) (not= 0 (:dy velocity-comp))))
+
 (defn input-system [delta]
   (doseq [entity-id (get-entities-with-components [:input-comp :velocity])]
     (let [input-comp (get-component entity-id :input-comp)
@@ -145,7 +151,6 @@
           moving-right? (or (contains? active-keys :right) hardware-right?)
           moving-up? (or (contains? active-keys :up) hardware-up?)
           moving-down? (or (contains? active-keys :down) hardware-down?)
-          is-moving (or moving-left? moving-right? moving-up? moving-down?)
 
           new-dx (cond moving-left? -1 moving-right? 1 :else 0)
           new-dy (cond moving-down? -1 moving-up? 1 :else 0)
@@ -205,9 +210,20 @@
   (doseq [entity-id (get-entities-with-components [:animation-comp :velocity])]
     (let [anim-comp (get-component entity-id :animation-comp)
           vel-comp (get-component entity-id :velocity)
-          is-moving (or (not= 0 (:dx vel-comp)) (not= 0 (:dy vel-comp)))
+          is-moving (is-moving? vel-comp)
 
-          new-timer (if is-moving (+ (:timer anim-comp) delta) 0)
+          ;; Calculate animation duration dynamically to cycle timer
+          sprite-comp (get-component entity-id :sprite-comp)
+          facing-right (:facing-right sprite-comp)
+          anim-key (if facing-right :walking-right :walking-left)
+          current-animation (get (:animations anim-comp) anim-key)
+          animation-duration (* (count (.getKeyFrames current-animation))
+                               (:frame-duration anim-comp))
+
+          ;; Cycle timer using modulo to prevent unbounded growth
+          new-timer (if is-moving
+                      (mod (+ (:timer anim-comp) delta) animation-duration)
+                      0)
           new-animation-comp (->AnimationComp (:current-anim anim-comp) (:animations anim-comp) new-timer (:frame-duration anim-comp))]
 
       (add-component! entity-id :animation-comp new-animation-comp))))
@@ -221,14 +237,19 @@
             sprite-comp (get-component entity-id :sprite-comp)
             anim-comp (get-component entity-id :animation-comp)
             vel-comp (get-component entity-id :velocity)
-            is-moving (or (not= 0 (:dx vel-comp)) (not= 0 (:dy vel-comp)))
+            is-moving (is-moving? vel-comp)
 
             sprite-key (if (:facing-right sprite-comp) :standing-right :standing-left)
             anim-key (if (:facing-right sprite-comp) :walking-right :walking-left)]
 
         (if is-moving
           (let [animation (get (:animations anim-comp) anim-key)
-                current-frame (.getKeyFrame animation (:timer anim-comp) true)]
+                timer-val (:timer anim-comp)
+                current-frame (.getKeyFrame animation timer-val true)
+                frame-index (.getKeyFrameIndex animation timer-val)
+                total-frames (count (.getKeyFrames animation))]
+            (when (= entity-id (:player-id @game-state))
+              (println "Animation has" total-frames "frames. Timer:" (format "%.3f" timer-val) "Frame index:" frame-index))
             (.draw batch current-frame
                    (float (:x pos)) (float (:y pos))
                    (float (:width sprite-comp)) (float (:height sprite-comp))))
@@ -236,47 +257,53 @@
             (.setPosition sprite (float (:x pos)) (float (:y pos)))
             (.draw sprite batch)))))))
 
-(def game-state (atom nil))
+
+;; Helper functions for texture and animation loading
+(defn create-animation
+  "Creates an animation from a vector of texture filenames."
+  [texture-files frame-duration]
+  (let [textures (mapv #(Texture. %) texture-files)
+        regions (mapv #(TextureRegion. %) textures)
+        frames (into-array TextureRegion regions)]
+    (Animation. (float frame-duration) ^"[Lcom.badlogic.gdx.graphics.g2d.TextureRegion;" frames)))
+
+(defn create-flipped-animation
+  "Creates an animation from a vector of texture filenames, flipped horizontally."
+  [texture-files frame-duration]
+  (let [textures (mapv #(Texture. %) texture-files)
+        regions (mapv #(doto (TextureRegion. %) (.flip true false)) textures)
+        frames (into-array TextureRegion regions)]
+    (Animation. (float frame-duration) ^"[Lcom.badlogic.gdx.graphics.g2d.TextureRegion;" frames)))
 
 (defn create-walking-animation-right
   []
-  (let [walking1 (Texture. "images/ysabelWalkingRight1.png")
-        walking2 (Texture. "images/ysabelWalkingRight2.png")
-        frames (into-array TextureRegion
-                           [(TextureRegion. walking1)
-                            (TextureRegion. walking2)])]
-    (Animation. (float animation-frame-duration) frames)))
+  (create-animation ["images/girl_walking_right1.png"
+                     "images/girl_walking_right2.png"
+                     "images/girl_walking_right3.png"
+                     "images/girl_walking_right4.png"
+                     "images/girl_walking_right5.png"]
+                    animation-frame-duration))
 
 (defn create-walking-animation-left
   []
-  (let [walking1 (Texture. "images/ysabelWalkingRight1.png")
-        walking2 (Texture. "images/ysabelWalkingRight2.png")
-        region1 (TextureRegion. walking1)
-        region2 (TextureRegion. walking2)
-        _ (.flip region1 true false)
-        _ (.flip region2 true false)
-        frames (into-array TextureRegion [region1 region2])]
-    (Animation. (float animation-frame-duration) frames)))
+  (create-flipped-animation ["images/girl_walking_right1.png"
+                             "images/girl_walking_right2.png"
+                             "images/girl_walking_right3.png"
+                             "images/girl_walking_right4.png"
+                             "images/girl_walking_right5.png"]
+                            animation-frame-duration))
 
 (defn create-maia-walking-animation-right
   []
-  (let [walking1 (Texture. "images/maiaWalkingRight1.png")
-        walking2 (Texture. "images/maiaWalkingRight2.png")
-        frames (into-array TextureRegion
-                           [(TextureRegion. walking1)
-                            (TextureRegion. walking2)])]
-    (Animation. (float animation-frame-duration) frames)))
+  (create-animation ["images/maiaWalkingRight1.png"
+                     "images/maiaWalkingRight2.png"]
+                    animation-frame-duration))
 
 (defn create-maia-walking-animation-left
   []
-  (let [walking1 (Texture. "images/maiaWalkingRight1.png")
-        walking2 (Texture. "images/maiaWalkingRight2.png")
-        region1 (TextureRegion. walking1)
-        region2 (TextureRegion. walking2)
-        _ (.flip region1 true false)
-        _ (.flip region2 true false)
-        frames (into-array TextureRegion [region1 region2])]
-    (Animation. (float animation-frame-duration) frames)))
+  (create-flipped-animation ["images/maiaWalkingRight1.png"
+                             "images/maiaWalkingRight2.png"]
+                            animation-frame-duration))
 
 ;; Utility to dispose all textures associated with an animation
 (defn dispose-animation-textures
@@ -299,7 +326,7 @@
       (let [camera (OrthographicCamera.)
             batch (SpriteBatch.)
             ;; Create standing textures and sprites
-            standing-texture (Texture. "images/ysabelWalkingRight1.png")
+            standing-texture (Texture. "images/girl_walking_right1.png")
             standing-sprite-right (doto (Sprite. standing-texture)
                                     (.setSize player-visual-width player-visual-height))
             standing-sprite-left (doto (Sprite. standing-texture)
