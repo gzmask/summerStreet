@@ -93,13 +93,15 @@
 (defn render-order-comp [layer] (->RenderOrderComp layer))
 
 ;; Entity factory functions
-(defn create-player-entity! [x y standing-sprite-right standing-sprite-left walking-animation-right walking-animation-left]
+(defn create-player-entity! [x y standing-sprite-right standing-sprite-left walking-animation-right walking-animation-left idle-animation-right idle-animation-left]
   (let [player-id (create-entity!)]
     (add-component! player-id :position (position x y))
     (add-component! player-id :velocity (velocity 0 0 player-speed))
     (add-component! player-id :animation-comp (animation-comp :standing
                                                               {:walking-right walking-animation-right
-                                                               :walking-left walking-animation-left}
+                                                               :walking-left walking-animation-left
+                                                               :idle-right idle-animation-right
+                                                               :idle-left idle-animation-left}
                                                               0
                                                               animation-frame-duration))
     (add-component! player-id :sprite-comp (sprite-comp {:standing-right standing-sprite-right
@@ -131,12 +133,12 @@
     (add-component! npc-id :render-order-comp (render-order-comp 1))
     npc-id))
 
-;; ECS Systems
-(defn is-moving?
+(defn- is-moving?
   "Returns true if the entity is moving based on its velocity component."
   [velocity-comp]
   (or (not= 0 (:dx velocity-comp)) (not= 0 (:dy velocity-comp))))
 
+;; ECS Systems
 (defn input-system [delta]
   (doseq [entity-id (get-entities-with-components [:input-comp :velocity])]
     (let [input-comp (get-component entity-id :input-comp)
@@ -215,15 +217,20 @@
           ;; Calculate animation duration dynamically to cycle timer
           sprite-comp (get-component entity-id :sprite-comp)
           facing-right (:facing-right sprite-comp)
-          anim-key (if facing-right :walking-right :walking-left)
+
+          ;; Choose animation key based on movement state and idle availability
+          anim-key (if is-moving
+                     (if facing-right :walking-right :walking-left)
+                     (if (contains? (:animations anim-comp) :idle-right)
+                       (if facing-right :idle-right :idle-left)
+                       (if facing-right :walking-right :walking-left)))
+
           current-animation (get (:animations anim-comp) anim-key)
           animation-duration (* (count (.getKeyFrames current-animation))
                                (:frame-duration anim-comp))
 
-          ;; Cycle timer using modulo to prevent unbounded growth
-          new-timer (if is-moving
-                      (mod (+ (:timer anim-comp) delta) animation-duration)
-                      0)
+          ;; Cycle timer using modulo to prevent unbounded growth for both moving and idle
+          new-timer (mod (+ (:timer anim-comp) delta) animation-duration)
           new-animation-comp (->AnimationComp (:current-anim anim-comp) (:animations anim-comp) new-timer (:frame-duration anim-comp))]
 
       (add-component! entity-id :animation-comp new-animation-comp))))
@@ -238,11 +245,20 @@
             anim-comp (get-component entity-id :animation-comp)
             vel-comp (get-component entity-id :velocity)
             is-moving (is-moving? vel-comp)
+            facing-right (:facing-right sprite-comp)
 
-            sprite-key (if (:facing-right sprite-comp) :standing-right :standing-left)
-            anim-key (if (:facing-right sprite-comp) :walking-right :walking-left)]
+            ;; Determine which animation to use (same logic as animation-system)
+            anim-key (if is-moving
+                       (if facing-right :walking-right :walking-left)
+                       (if (contains? (:animations anim-comp) :idle-right)
+                         (if facing-right :idle-right :idle-left)
+                         (if facing-right :walking-right :walking-left)))
 
-        (if is-moving
+            ;; Check if we should use animation or static sprite
+            use-animation (or is-moving (contains? (:animations anim-comp) :idle-right))
+            sprite-key (if facing-right :standing-right :standing-left)]
+
+        (if use-animation
           (let [animation (get (:animations anim-comp) anim-key)
                 timer-val (:timer anim-comp)
                 current-frame (.getKeyFrame animation timer-val true)
@@ -305,6 +321,20 @@
                              "images/maiaWalkingRight2.png"]
                             animation-frame-duration))
 
+(defn create-idle-animation-right
+  []
+  (create-animation ["images/girl_standing_1.png"
+                     "images/girl_standing_2.png"
+                     "images/girl_standing_3.png"]
+                    animation-frame-duration))
+
+(defn create-idle-animation-left
+  []
+  (create-flipped-animation ["images/girl_standing_1.png"
+                             "images/girl_standing_2.png"
+                             "images/girl_standing_3.png"]
+                            animation-frame-duration))
+
 ;; Utility to dispose all textures associated with an animation
 (defn dispose-animation-textures
   [^Animation animation]
@@ -337,6 +367,10 @@
             walking-animation-right (create-walking-animation-right)
             walking-animation-left (create-walking-animation-left)
 
+            ;; Create idle animations
+            idle-animation-right (create-idle-animation-right)
+            idle-animation-left (create-idle-animation-left)
+
             ;; Create Maia standing textures and sprites
             maia-standing-texture (Texture. "images/maiaWalkingRight1.png")
             maia-standing-sprite-right (doto (Sprite. maia-standing-texture)
@@ -349,23 +383,32 @@
             maia-walking-animation-right (create-maia-walking-animation-right)
             maia-walking-animation-left (create-maia-walking-animation-left)
 
-            hallway-bg-texture (Texture. "images/hallway_bg.png")]
+            outdoor-bg-texture (Texture. "images/outdoor_bg.png")
+            ]
         (.setToOrtho camera false 800 600)
 
         ;; Create ECS entities
-        (let [player-id (create-player-entity! 400 100 standing-sprite-right standing-sprite-left walking-animation-right walking-animation-left)
+        (let [player-id (create-player-entity! 400 100 standing-sprite-right standing-sprite-left walking-animation-right walking-animation-left idle-animation-right idle-animation-left)
               maia-id (create-npc-entity! 200 100 maia-standing-sprite-right maia-standing-sprite-left maia-walking-animation-right maia-walking-animation-left)]
 
           (reset! game-state
                   {:camera camera
                    :batch batch
-                   :hallway-bg-texture hallway-bg-texture
+                   :outdoor-bg-texture outdoor-bg-texture
                    :player-id player-id
-                   :maia-id maia-id}))))
+                   :maia-id maia-id
+                   :standing-sprite-right standing-sprite-right
+                   :walking-animation-right walking-animation-right
+                   :walking-animation-left walking-animation-left
+                   :idle-animation-right idle-animation-right
+                   :idle-animation-left idle-animation-left
+                   :maia-standing-sprite-right maia-standing-sprite-right
+                   :maia-walking-animation-right maia-walking-animation-right
+                   :maia-walking-animation-left maia-walking-animation-left}))))
 
     (render
       []
-      (let [{:keys [camera batch hallway-bg-texture]} @game-state
+      (let [{:keys [camera batch outdoor-bg-texture]} @game-state
             delta (.getDeltaTime Gdx/graphics)]
 
         ;; Clear screen
@@ -385,7 +428,7 @@
         ;; Draw
         (.begin batch)
         ;; Draw background first
-        (.draw batch hallway-bg-texture
+        (.draw batch outdoor-bg-texture
                (float 0) (float 0)
                (float 800) (float 600))
 
@@ -398,8 +441,9 @@
       []
       (let [{:keys [batch standing-sprite-right
                     walking-animation-right walking-animation-left
+                    idle-animation-right idle-animation-left
                     maia-standing-sprite-right maia-walking-animation-right maia-walking-animation-left
-                    hallway-bg-texture]} @game-state]
+                    outdoor-bg-texture]} @game-state]
         (.dispose batch)
         (.dispose (.getTexture standing-sprite-right))
         ;; No need to dispose standing-sprite-left as it uses the same texture
@@ -408,13 +452,17 @@
         (dispose-animation-textures walking-animation-right)
         (dispose-animation-textures walking-animation-left)
 
+        ;; Dispose player idle animation textures
+        (dispose-animation-textures idle-animation-right)
+        (dispose-animation-textures idle-animation-left)
+
         ;; Dispose Maia textures
         (.dispose (.getTexture maia-standing-sprite-right))
         ;; Dispose Maia walking animation textures
         (dispose-animation-textures maia-walking-animation-right)
         (dispose-animation-textures maia-walking-animation-left)
 
-        (.dispose hallway-bg-texture)))))
+        (.dispose outdoor-bg-texture)))))
 
  ;; =============================================================================
 ;; Note: REPL-based game window control (start-game!, stop-game!, reload-game!)
